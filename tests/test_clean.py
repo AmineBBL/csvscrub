@@ -217,3 +217,24 @@ def test_undecodable_characters_are_counted_on_rejected_rows_too(tmp_path):
     report = clean(source, tmp_path / "out.csv", tmp_path / "rejects.csv", rules)
     assert report["rows"] == {**report["rows"], "read": 4, "written": 2, "rejected": 2}
     assert report["input"]["undecodable_characters"] == 3
+
+
+def test_blank_lines_before_the_header_are_skipped(tmp_path):
+    report, rows, rejects = run(tmp_path, "\n , \nId,Name\n1,Ann\n\n2,Bob\n")
+    assert rows == [["id", "name"], ["1", "Ann"], ["2", "Bob"]]
+    assert rejects == []
+    assert report["rows"]["blank_skipped"] == 3
+    assert [c["type"] for c in report["columns"]] == ["integer", "string"]
+
+
+def test_a_file_with_only_blank_lines_has_no_header(tmp_path):
+    with pytest.raises(ValueError, match="no header"):
+        run(tmp_path, "\n\n  \n")
+
+
+def test_inspect_shows_the_header_that_clean_will_use(tmp_path, capsys):
+    source = tmp_path / "in.csv"
+    source.write_text("\n;;\nOrder ID;Name\n1;Ann\n")
+    assert main(["inspect", str(source)]) == 0
+    out = capsys.readouterr().out
+    assert "delimiter: semicolon" in out and "'Order ID' -> order_id" in out

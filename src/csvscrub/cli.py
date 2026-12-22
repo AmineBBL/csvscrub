@@ -6,6 +6,7 @@ Exit codes: 0 ok, 1 rows were rejected and --fail-on-rejects was given, 2 the co
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from pathlib import Path
@@ -57,9 +58,9 @@ def _inspect(path: str) -> int:
     delimiter = detect_delimiter(lines)
     print(f"encoding:  {encoding} ({how})")
     print(f"delimiter: {NAMES.get(delimiter, repr(delimiter))}")
-    if lines:
-        import csv
-        names = next(csv.reader([lines[0]], delimiter=delimiter))
+    first = next((line for line in lines if line.strip(delimiter + " ")), None)  # as in clean: skip blank lines
+    if first is not None:
+        names = next(csv.reader([first], delimiter=delimiter))
         print("headers:")
         for old, new in zip(names, normalize_headers([strip(n) for n in names])):
             print(f"  {old!r} -> {new}")

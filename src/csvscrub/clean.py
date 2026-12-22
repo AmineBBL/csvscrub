@@ -34,7 +34,8 @@ def clean(input_path: str | Path, output_path: str | Path, rejects_path: str | P
         delimiter, delimiter_how = rules.delimiter, "set in the rules"
 
     rows = lambda: _read_rows(input_path, encoding, delimiter)  # noqa: E731
-    first = next(rows(), None)
+    # The header is the first row that is not blank. Some exports start with empty lines.
+    first = next((row for row in rows() if row[1]), None)
     if first is None:
         raise ValueError("the file has no header row")
     raw_header = [strip(name) for name in first[1]]
@@ -72,6 +73,16 @@ def _read_rows(path: str | Path, encoding: str, delimiter: str) -> Iterator[tupl
                 yield reader.line_num, []
 
 
+def _skip_header(rows: Iterator[tuple[int, list[str]]]) -> int:
+    """Move past the header row. Returns how many blank lines came before it."""
+    blank = 0
+    for _, fields in rows:
+        if fields:
+            break
+        blank += 1
+    return blank
+
+
 def _kind(fields: list[str], raw_header: list[str], rules: Rules) -> str:
     if not fields:
         return "blank"
@@ -90,7 +101,7 @@ def _infer_types(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_h
                  rules: Rules) -> dict[str, str]:
     """Pass 1. Count, per column, how many values fit each type."""
     fits = [Counter() for _ in header]
-    next(rows)  # the header row
+    _skip_header(rows)
     if rules.infer:
         for _, fields in rows:
             if _kind(fields, raw_header, rules) != "data":
@@ -177,7 +188,7 @@ def _write(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_header:
     required = [i for i, name in enumerate(header) if name in rules.columns and rules.columns[name].required]
     key_positions = [header.index(name) for name in rules.duplicate_keys]
     seen: set[int] = set()
-    next(rows)  # the header row
+    counts["blank_skipped"] += _skip_header(rows)
 
     with open(output_path, "w", encoding="utf-8", newline="") as out_handle, \
             open(rejects_path, "w", encoding="utf-8", newline="") as reject_handle:
