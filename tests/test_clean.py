@@ -203,3 +203,17 @@ def test_cli_errors(tmp_path, capsys):
     assert main(["clean", str(tmp_path / "missing.csv"), "--out", "o", "--rejects", "r"]) == 2
     assert main(["inspect", str(EXAMPLES / "messy_orders.csv")]) == 0
     assert "semicolon" in capsys.readouterr().out
+
+
+def test_undecodable_characters_are_counted_on_rejected_rows_too(tmp_path):
+    source = tmp_path / "in.csv"
+    source.write_bytes(b"id,amount,name\n"
+                       b"1,10,ok\n"
+                       b"2,oops,caf\xff\n"      # rejected for the amount, the bad byte comes after it
+                       b"3,30,caf\xff,extra\n"  # rejected for the column count
+                       b"4,40,caf\xff\n")       # kept
+    rules = parse_rules({"input": {"encoding": "utf-8"}, "types": {"on_error": "reject"},
+                         "columns": {"amount": {"type": "integer"}}})
+    report = clean(source, tmp_path / "out.csv", tmp_path / "rejects.csv", rules)
+    assert report["rows"] == {**report["rows"], "read": 4, "written": 2, "rejected": 2}
+    assert report["input"]["undecodable_characters"] == 3

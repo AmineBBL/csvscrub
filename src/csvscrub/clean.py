@@ -147,6 +147,8 @@ def _write(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_header:
             rejects.writerow([line, reason, *fields])
 
         for line, fields in rows:
+            # Counted on every row, kept or not: it is a fact about the input file.
+            report["input"]["undecodable_characters"] += sum(f.count(REPLACEMENT) for f in fields)
             kind = _kind(fields, raw_header, rules)
             if kind == "blank":
                 counts["blank_skipped"] += 1
@@ -164,7 +166,6 @@ def _write(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_header:
             changes: list[tuple[int, str]] = []  # counted only if the row is kept
             problem = None
             for i, field in enumerate(fields):
-                report["input"]["undecodable_characters"] += field.count(REPLACEMENT)
                 text = strip(field)
                 if text != field:
                     changes.append((i, "trimmed"))
