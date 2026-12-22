@@ -1,0 +1,28 @@
+# Rules for examples/messy_orders.csv.
+# Every key is optional. What is left out keeps its default.
+
+[input]
+encoding = "auto"            # or a codec name such as "cp1252"
+delimiter = "auto"           # or one character such as ";"
+fallback_encoding = "cp1252" # used when the file is not valid UTF-8
+
+[values]
+null_tokens = ["NA", "N/A", "null", "none", "-", "?"]
+decimal = ","                # this file writes 1.234,50
+date_formats = ["%d/%m/%Y", "%Y-%m-%d", "%d %b %Y"]   # tried in this order, day first
+
+[types]
+infer = true
+min_ratio = 0.8              # a column gets a type when 80% of its values fit
+on_error = "keep"            # a value that does not fit stays as it is, and is counted
+
+[rows]
+duplicates = "drop"
+duplicate_keys = []          # empty: two rows are duplicates when every value is equal
+drop_repeated_headers = true
+
+[columns.order_id]
+required = true              # a row with no order id goes to the reject file
+
+[columns.postcode]
+type = "string"              # never a number: 01000 must keep its zero
