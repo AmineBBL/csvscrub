@@ -1,16 +1,14 @@
 # csvscrub
 
-A Python tool that cleans messy CSV and other delimited files.
+[![tests](https://github.com/AmineBBL/csvscrub/actions/workflows/tests.yml/badge.svg)](https://github.com/AmineBBL/csvscrub/actions/workflows/tests.yml)
 
-It reads one file and writes three: a clean file, a reject file with the reason for every row that was not kept, and a report of what was changed. It works row by row, so the file does not have to fit in memory.
+CSV exports from older systems are rarely clean. The encoding is Windows-1252 and not UTF-8, the delimiter is a semicolon, dates come in three formats, "no value" is written five ways, and a few rows have one field too many. Loading such a file often fails far into the file. Or it loads, and the numbers are wrong.
 
-## Why it exists
+csvscrub is a Python tool that reads one delimited file and writes three: a clean file, a reject file with the reason for every row that was not kept, and a report of what was changed. Nothing is dropped without a line in the reject file, and nothing is changed without a count in the report. It works row by row, so the file does not have to fit in memory.
 
-Flat files from exports and from other teams are rarely clean. The encoding is not UTF-8, the delimiter is a semicolon, dates come in three formats, "no value" is written five ways, and a few rows have one field too many. Loading such a file often fails on row 40 000, or worse, it loads and the numbers are wrong.
+It is a personal project, written in December 2026, with the standard library only.
 
-I wanted a small tool that makes each fix visible: nothing is dropped without a line in the reject file, and nothing is changed without a count in the report.
-
-## Install
+## Quick start
 
 Python 3.11 or newer.
 
@@ -19,11 +17,8 @@ git clone https://github.com/AmineBBL/csvscrub.git
 cd csvscrub
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
+sh examples/run.sh
 ```
-
-Runtime dependencies: none, only the standard library. Tests use `pytest`.
-
-## One-minute example
 
 `examples/messy_orders.csv` is a small file that is wrong in many ways on purpose. The data is invented. `examples/make_messy_sample.py` builds it and lists what is wrong with it. It is in Windows-1252 with semicolons, and starts like this:
 
@@ -39,11 +34,7 @@ Runtime dependencies: none, only the standard library. Tests use `pytest`.
 1006;Liam O'Brien;08/11/2026;75,00;yes
 ```
 
-```sh
-sh examples/run.sh
-```
-
-Real output:
+Real output of the script:
 
 ```
 $ csvscrub clean messy_orders.csv --rules rules.toml --out out/clean.csv --rejects out/rejects.csv --report out/report.json
@@ -101,9 +92,24 @@ csvscrub clean file.csv --out clean.csv --rejects rejects.csv \
 
 Exit codes: `0` ok, `1` rows were rejected and `--fail-on-rejects` was given, `2` the command or a file is wrong.
 
+## What happens to a row
+
+The header is the first row that is not blank. Then, for each row:
+
+1. A blank line, or a line with only delimiters, is skipped and counted.
+2. A row equal to the header is skipped and counted.
+3. A row with the wrong number of fields goes to the reject file.
+4. Each value is trimmed. A null token becomes empty.
+5. Each value is converted to the type of its column. Numbers lose their thousands separators and use a point. Dates become ISO 8601. Booleans become `true` or `false`.
+6. A row with an empty required column goes to the reject file.
+7. A row already seen is dropped and counted.
+8. The row is written.
+
+Every row read ends in exactly one place: `read = written + rejected + duplicates removed`.
+
 ## The rules file
 
-Every key is optional. `examples/rules.toml` shows all of them with comments.
+Every key is optional. `examples/rules.toml` shows all of them with comments. Column names in the rules are the normalised names, for example `order_id`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -122,51 +128,34 @@ Every key is optional. `examples/rules.toml` shows all of them with comments.
 | `columns.<name>.type` | | Force `string`, `integer`, `decimal`, `date` or `boolean`. |
 | `columns.<name>.required` | `false` | Reject rows where this column is empty. |
 
-Column names in the rules are the normalised names, for example `order_id`.
+## Design choices
 
-## What happens to a row
-
-1. A blank line, or a line with only delimiters, is skipped and counted.
-2. A row equal to the header is skipped and counted.
-3. A row with the wrong number of fields goes to the reject file.
-4. Each value is trimmed. A null token becomes empty.
-5. Each value is converted to the type of its column. Numbers lose their thousands separators and use a point. Dates become ISO 8601. Booleans become `true` or `false`.
-6. A row with an empty required column goes to the reject file.
-7. A row already seen is dropped and counted.
-8. The row is written.
-
-Every row read ends in exactly one place: `read = written + rejected + duplicates removed`. A test checks this.
-
-## Design choices and their limits
-
-* **Two passes, constant memory.** Types cannot be known before the whole column has been seen, so the file is read once to infer types and once to write. A test checks that ten times more rows do not need more memory. Limit: it takes twice the read time, and the input must be a file, not a pipe.
-* **Duplicate detection is the one part that uses memory.** It keeps one 64-bit fingerprint per distinct row, which in Python is some tens of bytes each. For a very large file, set `rows.duplicates = "keep"` and remove duplicates in the database. Limit: two different rows with the same fingerprint would be seen as duplicates. With 64 bits this is very unlikely but not impossible.
-* **Encoding: UTF-8 can be checked, other encodings can only be assumed.** A byte order mark decides. Otherwise the whole file is tested as UTF-8. If the test fails, the fallback is used. Limit: the tool cannot tell Windows-1252 from Latin-9 or from a Mac encoding. Bytes that cannot be decoded are replaced and counted in the report.
-* **Delimiter: the candidate that splits most lines into the same number of fields**, among comma, semicolon, tab and pipe, counted outside quotes on the first 50 lines. Limit: a file with one column, or with a rare delimiter, needs `input.delimiter`.
-* **A type is given to a column when enough values fit**, 90% by default. The order is integer, decimal, date, boolean, then string. Limit: a column that is half numbers and half text stays a string and nothing is converted.
-* **A value with a leading zero is not a number.** `01000` is a postcode, and turning it into `1000` is data loss. So a column with such values stays a string. You can force it either way in the rules.
-* **Numbers are rewritten as text, never through a float**, so `19,99` becomes `19.99` exactly. Limit: `1,234` is ambiguous. With `decimal = "."` it is read as 1234, with `decimal = ","` as 1.234. The tool does not guess, you say which.
-* **Dates follow the order of the formats.** `03/11/2026` fits both day first and month first. The first format in the list wins, for the whole file. Limit: a file that mixes both conventions cannot be fixed by any tool.
+* **Two passes, constant memory.** The type of a column is not known before the whole column has been seen. So the file is read once to infer types and once to write. Loading the file in memory would be simpler, and it would put a limit on the file size.
 * **Values that do not fit are kept by default.** Dropping or blanking data without being asked is worse than leaving it. The report shows the count, and `on_error` changes the behaviour.
-* **Duplicates are compared after cleaning.** ` Ann ` and `Ann` are the same row. `10.0` and `10.00` are not: the tool does not change the precision of a number.
+* **UTF-8 can be checked, other encodings can only be assumed.** A byte order mark decides. Otherwise the whole file is tested as UTF-8, and if the test fails the fallback is used. I did not add a library that guesses the encoding from statistics, because a guess that looks sure is worse than a stated fallback.
+* **The delimiter is the candidate that splits most lines into the same number of fields**, among comma, semicolon, tab and pipe, counted outside quotes on the first 50 lines.
+* **A type is given to a column when enough values fit**, 90% by default. The order is integer, decimal, date, boolean, then string.
+* **A value with a leading zero is not a number.** `01000` is a postcode, and turning it into `1000` is data loss. You can force the type either way in the rules.
+* **Numbers are rewritten as text, never through a float**, so `19,99` becomes `19.99` exactly.
+* **Duplicates are compared after cleaning**, with one 64-bit fingerprint per distinct row. ` Ann ` and `Ann` are the same row. `10.0` and `10.00` are not, because the tool does not change the precision of a number.
 * **Rejects keep the line number of the source file**, so a person can open the file and look.
 
-## Not done
+## What is tested
 
-* No fixed-width files, no Excel files, no JSON lines.
-* No output format other than CSV. No Parquet, no database load.
-* No currency symbols or percent signs in numbers, no scientific notation.
-* No time zones. Date and time values are written as they are read.
-* No per-column date formats or null tokens. They are set for the whole file.
-* No schema check against an expected list of columns.
-* No parallel reading. One process, one file at a time.
-* Tested on files up to a few megabytes. The memory test shows that memory does not grow with the row count, but no file larger than memory was actually run.
+71 tests, run with `pytest -q`. They cover the value conversions, encoding and delimiter detection, header names, type inference, each kind of reject, duplicates, and the CLI on the sample file. One test checks that every row read ends in exactly one place. One test cleans 5,000 rows and then 50,000 rows and checks that the peak memory stays about the same.
 
-## Tests
+## Limits and what is not done
 
-```sh
-pytest -q
-```
+* The largest file I ran is the 50,000 rows of the memory test. No file larger than memory was run.
+* The file is read twice, and the input must be a file, not a pipe.
+* Duplicate detection keeps one fingerprint per distinct row, so it does use memory. Two different rows with the same 64-bit fingerprint would be seen as duplicates. This is very unlikely but not impossible.
+* The tool cannot tell Windows-1252 from Latin-9 or from a Mac encoding. Bytes that cannot be decoded are replaced and counted.
+* `1,234` is ambiguous. With `decimal = "."` it is read as 1234, with `decimal = ","` as 1.234. The tool does not guess.
+* `03/11/2026` fits both day first and month first. The first format in the list wins, for the whole file.
+* A column that is half numbers and half text stays a string.
+* No fixed-width, Excel or JSON lines input. No output other than CSV.
+* No currency symbols, percent signs or scientific notation in numbers. No time zones.
+* No per-column date formats or null tokens, and no check against an expected list of columns.
 
 ## License
 
