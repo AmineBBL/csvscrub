@@ -123,10 +123,55 @@ def _infer_types(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_h
     return types
 
 
+Change = tuple[int, str]  # (column position, name of the counter in the report)
+Problem = tuple[str, str]  # (kind of reject, full reason)
+
+
+def _clean_row(fields: list[str], header: list[str], types: dict[str, str], required: list[int],
+               rules: Rules) -> tuple[list[str], list[Change], Optional[Problem]]:
+    """Trim, replace null tokens and convert every value of one row. Writes nothing.
+
+    Returns the cleaned values, what was changed, and the problem when the row
+    must be rejected. The changes are counted by the caller only if the row is kept.
+    """
+    cleaned: list[str] = []
+    changes: list[Change] = []
+    for i, raw in enumerate(fields):
+        text = strip(raw)
+        if text != raw:
+            changes.append((i, "trimmed"))
+        if _is_null(text, rules):
+            if text != "":
+                changes.append((i, "null_tokens_replaced"))
+            changes.append((i, "empty"))
+            cleaned.append("")
+            continue
+        value = convert(text, types[header[i]], rules.decimal, rules.date_formats)
+        if value is None:
+            changes.append((i, "type_errors"))
+            if rules.on_error == "reject":
+                return cleaned, changes, ("bad value", f"column '{header[i]}': {text!r} is not a {types[header[i]]}")
+            value = "" if rules.on_error == "null" else text
+        elif value != text:
+            changes.append((i, "reformatted"))
+        cleaned.append(value)
+
+    missing = next((i for i in required if cleaned[i] == ""), None)
+    if missing is not None:
+        return cleaned, changes, ("required value missing", f"column '{header[missing]}' is required and empty")
+    return cleaned, changes, None
+
+
+def _fingerprint(values: list[str]) -> int:
+    """64 bits that stand for a row, so the set of rows already seen stays small."""
+    digest = hashlib.blake2b("\x1f".join(values).encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big")
+
+
 def _write(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_header: list[str],
            types: dict[str, str], rules: Rules, report: dict, output_path: str | Path,
            rejects_path: str | Path) -> None:
-    """Pass 2."""
+    """Pass 2. Send every row to the clean file or to the reject file, or drop it, and count."""
     counts = report["rows"]
     columns = report["columns"]
     required = [i for i, name in enumerate(header) if name in rules.columns and rules.columns[name].required]
@@ -162,42 +207,13 @@ def _write(rows: Iterator[tuple[int, list[str]]], header: list[str], raw_header:
                        f"expected {len(header)} columns, found {len(fields)}", fields)
                 continue
 
-            cleaned: list[str] = []
-            changes: list[tuple[int, str]] = []  # counted only if the row is kept
-            problem = None
-            for i, field in enumerate(fields):
-                text = strip(field)
-                if text != field:
-                    changes.append((i, "trimmed"))
-                if _is_null(text, rules):
-                    if text != "":
-                        changes.append((i, "null_tokens_replaced"))
-                    changes.append((i, "empty"))
-                    cleaned.append("")
-                    continue
-                value = convert(text, types[header[i]], rules.decimal, rules.date_formats)
-                if value is None:
-                    changes.append((i, "type_errors"))
-                    if rules.on_error == "reject":
-                        problem = ("bad value", f"column '{header[i]}': {text!r} is not a {types[header[i]]}")
-                        break
-                    value = "" if rules.on_error == "null" else text
-                elif value != text:
-                    changes.append((i, "reformatted"))
-                cleaned.append(value)
-
-            if problem is None:
-                missing = next((i for i in required if cleaned[i] == ""), None)
-                if missing is not None:
-                    problem = ("required value missing", f"column '{header[missing]}' is required and empty")
+            cleaned, changes, problem = _clean_row(fields, header, types, required, rules)
             if problem is not None:
                 reject(line, problem[0], problem[1], fields)
                 continue
 
             if rules.duplicates == "drop":
-                key = [cleaned[i] for i in key_positions] if key_positions else cleaned
-                digest = hashlib.blake2b("\x1f".join(key).encode("utf-8"), digest_size=8).digest()
-                fingerprint = int.from_bytes(digest, "big")
+                fingerprint = _fingerprint([cleaned[i] for i in key_positions] if key_positions else cleaned)
                 if fingerprint in seen:
                     counts["duplicates_removed"] += 1
                     continue
